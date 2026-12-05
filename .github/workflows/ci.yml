@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Тәуелділіктерді орнату
+        run: pip install -r requirements-dev.txt
+      - name: Linting (flake8)
+        run: flake8 app tests
+      - name: Автотесттер (pytest)
+        run: pytest -v
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Құпиялардың ағып кетуін тексеру (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: .env репозиторийде жоқ екенін тексеру
+        run: test ! -f .env
+
+  docker-build:
+    needs: lint-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker бейнесін құрастыру
+        run: docker build -t hrm-app:${{ github.sha }} .
+      - name: Compose арқылы smoke-тест
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+          for i in $(seq 1 20); do
+            curl -fs http://127.0.0.1:8000/health && break; sleep 3
+          done
+          curl -fs -X POST http://127.0.0.1:8000/api/departments \
+            -H 'Content-Type: application/json' -d '{"name":"CI"}'
+          docker compose exec -T app whoami | grep -q appuser
+      - name: Логтар
+        if: always()
+        run: docker compose logs --tail=50
+      - name: Тазалау
+        if: always()
+        run: docker compose down -v
